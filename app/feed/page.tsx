@@ -13,7 +13,7 @@ export const dynamic = "force-dynamic";
 type EndorsementRow = {
   id: string;
   thread_id: string;
-  user_id: string;
+  user_id: string | null;
   comment: string | null;
   created_at: string;
   updated_at: string;
@@ -21,7 +21,7 @@ type EndorsementRow = {
 
 type PublicThreadRow = {
   id: string;
-  author_id: string;
+  author_id: string | null;
   title: string;
   content: unknown;
   summary: string | null;
@@ -37,7 +37,7 @@ type PublicThreadRow = {
 
 /** Card props plus fields needed for swimlane taxonomy. */
 type CuratedThread = ThreadCardProps & {
-  authorId: string;
+  authorId: string | null;
   /** Lowercased source_model for frontier swimlane matching. */
   sourceModelKey: string;
   tags: string[];
@@ -101,15 +101,17 @@ function asEndorsements(
     if (typeof row.id !== "string" || typeof row.thread_id !== "string") {
       continue;
     }
-    if (typeof row.user_id !== "string" || typeof row.created_at !== "string") {
+    if (typeof row.created_at !== "string") {
       continue;
     }
-    const curatorUsername =
-      usernamesByUserId.get(row.user_id)?.replace(/^@+/, "") || null;
+    const userId = typeof row.user_id === "string" ? row.user_id : null;
+    const curatorUsername = userId
+      ? usernamesByUserId.get(userId)?.replace(/^@+/, "") || "community"
+      : "community";
     rows.push({
       id: row.id,
       thread_id: row.thread_id,
-      user_id: row.user_id,
+      user_id: userId ?? "",
       comment: typeof row.comment === "string" ? row.comment : null,
       created_at: row.created_at,
       updated_at:
@@ -136,8 +138,9 @@ function toCuratedThread(
     modelName: modelDisplayName(row.source_model),
     sourceModel: row.source_model?.trim() || null,
     sourceUrl: row.source_url?.trim() || null,
-    authorUsername:
-      usernamesByUserId.get(row.author_id)?.replace(/^@+/, "") || "anonymous",
+    authorUsername: row.author_id
+      ? usernamesByUserId.get(row.author_id)?.replace(/^@+/, "") || "community"
+      : "community",
     propsCount: propsOf(row),
     slopCount: typeof row.slop_count === "number" ? row.slop_count : 0,
     maxPropsEndorsements: asEndorsements(
@@ -196,11 +199,6 @@ const FRONTIER_BUCKETS: { title: string; patterns: string[] }[] = [
 
 export default async function FeedPage() {
   const supabase = await createClient();
-  // getClaims avoids an Auth /user round-trip on every Discover load (rate limits).
-  const { data: claimsData } = await supabase.auth.getClaims();
-  const userId =
-    typeof claimsData?.claims?.sub === "string" ? claimsData.claims.sub : null;
-  const user = userId ? { id: userId } : null;
 
   const { data, error } = await supabase
     .from("threads")
@@ -247,13 +245,15 @@ export default async function FeedPage() {
 
   const rows =
     !error && Array.isArray(data) ? (data as unknown as PublicThreadRow[]) : [];
-  const authorIds = rows.map((row) => row.author_id).filter(Boolean);
+  const authorIds = rows
+    .map((row) => row.author_id)
+    .filter((id): id is string => typeof id === "string" && id.length > 0);
   const endorserIds = rows.flatMap((row) =>
-    (row.max_props_endorsements ?? []).map((endorsement) => endorsement.user_id)
+    (row.max_props_endorsements ?? [])
+      .map((endorsement) => endorsement.user_id)
+      .filter((id): id is string => typeof id === "string" && id.length > 0)
   );
-  const profileIds = Array.from(
-    new Set([...authorIds, ...endorserIds].filter(Boolean))
-  );
+  const profileIds = Array.from(new Set([...authorIds, ...endorserIds]));
   const usernamesByUserId = new Map<string, string>();
 
   if (profileIds.length > 0) {
@@ -309,12 +309,6 @@ export default async function FeedPage() {
     )
   );
 
-  const myStuff = user
-    ? sortByPropsDesc(
-        curated.filter((thread) => thread.authorId === user.id)
-      )
-    : [];
-
   const claimedByFrontier = new Set<string>();
   const frontierLanes = FRONTIER_BUCKETS.map((bucket) => {
     const threads = sortByPropsDesc(
@@ -338,10 +332,6 @@ export default async function FeedPage() {
     { title: "History of Everything", threads: historyOfEverything },
     { title: "Women & Men", threads: womenAndMen },
   ];
-
-  if (user) {
-    topicLanes.push({ title: "My Stuff", threads: myStuff });
-  }
 
   return (
     <DiscoverWorkbench>

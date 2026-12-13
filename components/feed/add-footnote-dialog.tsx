@@ -17,7 +17,6 @@ import {
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
-import { createClient } from "@/lib/supabase/client";
 
 interface AddFootnoteDialogProps {
   threadId: string;
@@ -60,32 +59,16 @@ export function AddFootnoteDialog({ threadId }: AddFootnoteDialogProps) {
     setIsSubmitting(true);
 
     try {
-      const supabase = createClient();
-      const {
-        data: { user },
-        error: authError,
-      } = await supabase.auth.getUser();
-
-      if (authError) {
-        throw authError;
-      }
-
-      if (!user) {
-        setError("You must be signed in to add a footnote.");
-        setIsSubmitting(false);
-        return;
-      }
-
-      const { error: insertError } = await supabase.from("footnotes").insert({
-        thread_id: threadId,
-        author_id: user.id,
-        quoted_text: trimmedQuote,
+      const { addFootnote } = await import("@/lib/actions/footnotes");
+      const result = await addFootnote({
+        threadId,
+        quotedText: trimmedQuote,
         body: trimmedBody,
-        source_url: trimmedSource || null,
+        sourceUrl: trimmedSource || null,
       });
 
-      if (insertError) {
-        throw insertError;
+      if (!result.success) {
+        throw new Error(result.error);
       }
 
       resetForm();

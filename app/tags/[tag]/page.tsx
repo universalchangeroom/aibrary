@@ -65,7 +65,7 @@ function toThreadCards(
     sourceUrl: row.source_url?.trim() || null,
     authorUsername:
       usernamesByAuthorId.get(row.author_id)?.replace(/^@+/, "") ||
-      "anonymous",
+      "community",
     propsCount:
       typeof row.props_count === "number"
         ? row.props_count

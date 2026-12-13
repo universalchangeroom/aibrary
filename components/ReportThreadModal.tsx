@@ -4,8 +4,6 @@ import { useEffect, useState } from "react";
 import { createPortal } from "react-dom";
 import { Loader2, X } from "lucide-react";
 
-import { useAuth } from "@/hooks/use-auth";
-import { createClient } from "@/lib/supabase/client";
 import type { ReportReason } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
@@ -29,7 +27,6 @@ export function ReportThreadModal({
   open,
   onOpenChange,
 }: ReportThreadModalProps) {
-  const { user } = useAuth();
   const [mounted, setMounted] = useState(false);
   const [selectedReason, setSelectedReason] = useState<ReportReason | null>(
     null
@@ -67,24 +64,18 @@ export function ReportThreadModal({
   async function handleSubmit() {
     if (!selectedReason || phase === "filing" || phase === "success") return;
 
-    if (!user) {
-      setError("Sign in to file a report.");
-      return;
-    }
-
     setError(null);
     setPhase("filing");
 
     try {
-      const supabase = createClient();
-      const { error: insertError } = await supabase.from("reports").insert({
-        thread_id: threadId,
-        reporter_id: user.id,
+      const { fileThreadReport } = await import("@/lib/actions/file-report");
+      const result = await fileThreadReport({
+        threadId,
         reason: selectedReason,
       });
 
-      if (insertError) {
-        throw insertError;
+      if (!result.success) {
+        throw new Error(result.error);
       }
 
       setPhase("success");

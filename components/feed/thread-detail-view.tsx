@@ -156,7 +156,6 @@ async function parseTranscriptViaApi(text: string): Promise<ChatMessage[]> {
  */
 export function ThreadDetailView({
   thread: initialThread,
-  isAuthenticated,
   displayedPropsTotal,
   surface = "default",
 }: ThreadDetailViewProps) {
@@ -315,7 +314,7 @@ export function ThreadDetailView({
 
     const accessToken = session?.access_token;
     if (!accessToken) {
-      setSaveError("You must be signed in to save changes.");
+      setSaveError("Editing is unavailable in open mode.");
       return;
     }
 
@@ -424,7 +423,7 @@ export function ThreadDetailView({
 
     const accessToken = session?.access_token;
     if (!accessToken) {
-      setDeleteError("You must be signed in to delete this thread.");
+      setDeleteError("Deleting is unavailable in open mode.");
       return;
     }
 
@@ -561,9 +560,7 @@ export function ThreadDetailView({
         role="toolbar"
         aria-label="Thread utilities"
       >
-        {isAuthenticated ? (
-          <AddFootnoteDialog threadId={thread.id} />
-        ) : null}
+        <AddFootnoteDialog threadId={thread.id} />
         {footnoteCount > 0 ? (
           <FootnoteSheet
             footnotes={thread.footnotes}

@@ -40,7 +40,6 @@ import {
   type ShareSourceModel,
 } from "@/lib/share-source-model";
 import { suggestTags } from "@/lib/suggest-tags";
-import { createClient } from "@/lib/supabase/client";
 import { cn } from "@/lib/utils";
 
 function pdfDownloadFilename(title: string): string {
@@ -249,30 +248,12 @@ export const ShareForm = forwardRef<ShareFormHandle>(function ShareForm(
     setIsSubmitting(true);
 
     try {
-      const supabase = createClient();
-      const {
-        data: { session },
-        error: authError,
-      } = await supabase.auth.getSession();
-
-      if (authError) {
-        throw authError;
-      }
-
-      const accessToken = session?.access_token;
-      if (!accessToken || !session.user) {
-        setError("You must be signed in to publish a chat.");
-        setIsSubmitting(false);
-        return;
-      }
-
       const tags = parseTags(tagsInput);
 
       const response = await fetch("/api/threads", {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
-          Authorization: `Bearer ${accessToken}`,
         },
         body: JSON.stringify({
           title: trimmedTitle,

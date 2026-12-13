@@ -23,10 +23,11 @@ export function AuthorLink({
   className,
   showAt = true,
 }: AuthorLinkProps) {
-  const label = authorDisplayName(author ?? (authorId ? { id: authorId, username: null } : null));
-  const href = authorPortfolioHref(author, authorId);
-  const display =
-    showAt && label !== "Anonymous" ? `@${label}` : label;
+  const label = authorDisplayName(
+    author ?? (authorId ? { id: authorId, username: null } : null)
+  );
+  const href = authorId ? authorPortfolioHref(author, authorId) : null;
+  const display = showAt ? `@${label}` : label;
 
   if (!href) {
     return (

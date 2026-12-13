@@ -23,10 +23,6 @@ export default async function ThreadPage({ params }: ThreadPageProps) {
   const { id } = await Promise.resolve(params);
   const supabase = await createClient();
 
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
-
   const { data, error } = await supabase
     .from("threads")
     .select(
@@ -44,19 +40,17 @@ export default async function ThreadPage({ params }: ThreadPageProps) {
     notFound();
   }
 
-  // Non-authors must not open unpublished (pending_review) threads via direct URL.
-  // (RLS already hides them; this is a belt-and-suspenders check for the owner path.)
-  const isOwner = user?.id && data.author_id === user.id;
+  // Zero-auth: no owners — only published public threads are visible.
   const isPublishedPublic =
     data.is_public === true &&
     (data.status == null || data.status === "published");
-  if (!isOwner && !isPublishedPublic) {
+  if (!isPublishedPublic) {
     notFound();
   }
 
   const footnotes = asFootnotes(data.footnotes);
   const footnoteIds = footnotes.map((footnote) => footnote.id);
-  const currentUserId = user?.id ?? null;
+  const currentUserId: string | null = null;
 
   const voteQueries = [
     supabase
@@ -76,9 +70,11 @@ export default async function ThreadPage({ params }: ThreadPageProps) {
     );
   }
 
+  const authorIds =
+    typeof data.author_id === "string" ? [data.author_id] : [];
   const [voteResults, authorsById] = await Promise.all([
     Promise.all(voteQueries),
-    fetchAuthorsByIds(supabase, [data.author_id as string]),
+    fetchAuthorsByIds(supabase, authorIds),
   ]);
 
   for (const result of voteResults) {
@@ -94,16 +90,17 @@ export default async function ThreadPage({ params }: ThreadPageProps) {
       : [];
 
   const threadVoteSummary =
-    summarizeVotes(threadVotes, [id], user?.id ?? null).get(id) ??
+    summarizeVotes(threadVotes, [id], currentUserId).get(id) ??
     emptyVoteSummary();
 
   const footnoteVoteSummaries = summarizeVotes(
     footnoteVotes,
     footnoteIds,
-    user?.id ?? null
+    currentUserId
   );
 
-  const authorId = data.author_id as string;
+  const authorId =
+    typeof data.author_id === "string" ? data.author_id : null;
   const thread: ThreadWithFootnotes = {
     ...data,
     content: asChatMessages(
@@ -121,11 +118,12 @@ export default async function ThreadPage({ params }: ThreadPageProps) {
     }),
     score: threadVoteSummary.score,
     userVote: threadVoteSummary.userVote,
-    author:
-      authorsById.get(authorId) ?? { id: authorId, username: null },
+    author: authorId
+      ? authorsById.get(authorId) ?? { id: authorId, username: null }
+      : null,
   };
 
-  let viewerTokenBalance: number | null = null;
+  let viewerTokenBalance: number | null = 999;
   let viewerHasStarred = false;
   let viewerGivenProps = 0;
 
@@ -173,7 +171,7 @@ export default async function ThreadPage({ params }: ThreadPageProps) {
     >
       <ThreadPageClient
         thread={thread}
-        isAuthenticated={Boolean(user)}
+        isAuthenticated
         currentUserId={currentUserId}
         viewerTokenBalance={viewerTokenBalance}
         viewerHasStarred={viewerHasStarred}

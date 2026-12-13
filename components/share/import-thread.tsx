@@ -36,7 +36,6 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { SUPPORTED_URL_REGEX } from "@/lib/import-link/validate";
 import type { ImportedMessage, ImportedThread } from "@/lib/import-link/types";
-import { createClient } from "@/lib/supabase/client";
 import { cn } from "@/lib/utils";
 
 const PRESET_TAGS = [
@@ -262,25 +261,10 @@ export function ImportThread() {
     setIsPublishing(true);
 
     try {
-      const supabase = createClient();
-      const {
-        data: { session },
-        error: authError,
-      } = await supabase.auth.getSession();
-
-      if (authError) throw authError;
-      const accessToken = session?.access_token;
-      if (!accessToken || !session.user) {
-        setPublishError("You must be signed in to publish.");
-        setIsPublishing(false);
-        return;
-      }
-
       const response = await fetch("/api/threads", {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
-          Authorization: `Bearer ${accessToken}`,
         },
         body: JSON.stringify({
           title: imported.title || `${imported.source} Conversation`,

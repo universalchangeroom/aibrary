@@ -20,7 +20,7 @@ import { cn } from "@/lib/utils";
 
 interface ThreadActionsProps {
   threadId: string;
-  authorId: string;
+  authorId: string | null;
   currentUserId: string | null;
   /**
    * Server-fetched viewer balance from `ensureViewerPropsBalance`.
@@ -108,8 +108,9 @@ export function ThreadActions({
     setLocalSlopCount(Math.max(0, Math.floor(slopCount)));
   }, [slopCount]);
 
-  const isAuthenticated = Boolean(currentUserId);
-  const isAuthor = Boolean(currentUserId && currentUserId === authorId);
+  // Zero-auth open mode: interactions are available to everyone.
+  const isAuthenticated = true;
+  const isAuthor = Boolean(currentUserId && authorId && currentUserId === authorId);
   const balanceKnown = typeof tokenBalance === "number";
   const availableProps = balanceKnown ? Math.max(0, tokenBalance) : 0;
   const remainingInfluence = Math.max(

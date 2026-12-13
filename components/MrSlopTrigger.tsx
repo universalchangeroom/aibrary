@@ -5,7 +5,6 @@ import { useState, useTransition } from "react";
 
 import { MrSlopFace } from "@/components/MrSlopFace";
 import { markSlop } from "@/lib/actions/slop";
-import { useAuth } from "@/hooks/use-auth";
 import { cn } from "@/lib/utils";
 
 interface MrSlopTriggerProps {
@@ -27,7 +26,6 @@ export function MrSlopTrigger({
   size = "md",
 }: MrSlopTriggerProps) {
   const router = useRouter();
-  const { user } = useAuth();
   const [isPending, startTransition] = useTransition();
   const [marked, setMarked] = useState(false);
   const [flash, setFlash] = useState(false);
@@ -35,11 +33,6 @@ export function MrSlopTrigger({
 
   function handleClick() {
     if (isPending || marked) return;
-
-    if (!user) {
-      router.push(`/login?next=${encodeURIComponent("/feed")}`);
-      return;
-    }
 
     setError(null);
     setFlash(true);

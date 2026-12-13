@@ -2,7 +2,7 @@
 
 import { revalidatePath } from "next/cache";
 
-import { createClient } from "@/lib/supabase/server";
+import { createServiceClient } from "@/lib/supabase/admin";
 import type { VoteTargetType, VoteValue } from "@/lib/types";
 
 export interface CastVoteInput {
@@ -21,21 +21,9 @@ export interface CastVoteResult {
 }
 
 /**
- * Inserts, updates, or deletes a vote:
- * - No existing vote → insert
- * - Same value clicked again → delete (toggle off)
- * - Opposite value → update
+ * Zero-auth open mode: records a vote with user_id null (no account required).
  */
 export async function castVote(input: CastVoteInput): Promise<CastVoteResult> {
-  const supabase = await createClient();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
-
-  if (!user) {
-    return { success: false, error: "You must be signed in to vote.", userVote: null };
-  }
-
   if (input.value !== 1 && input.value !== -1) {
     return { success: false, error: "Invalid vote value.", userVote: null };
   }
@@ -44,23 +32,10 @@ export async function castVote(input: CastVoteInput): Promise<CastVoteResult> {
     return { success: false, error: "Invalid vote target.", userVote: null };
   }
 
-  const { data: existing, error: existingError } = await supabase
-    .from("votes")
-    .select("id, value")
-    .eq("user_id", user.id)
-    .eq("target_type", input.targetType)
-    .eq("target_id", input.targetId)
-    .maybeSingle();
-
-  if (existingError) {
-    return { success: false, error: existingError.message, userVote: null };
-  }
-
-  let nextUserVote: VoteValue | null = input.value;
-
-  if (!existing) {
+  try {
+    const supabase = createServiceClient();
     const { error } = await supabase.from("votes").insert({
-      user_id: user.id,
+      user_id: null,
       target_type: input.targetType,
       target_id: input.targetId,
       value: input.value,
@@ -69,23 +44,12 @@ export async function castVote(input: CastVoteInput): Promise<CastVoteResult> {
     if (error) {
       return { success: false, error: error.message, userVote: null };
     }
-  } else if (existing.value === input.value) {
-    const { error } = await supabase.from("votes").delete().eq("id", existing.id);
-
-    if (error) {
-      return { success: false, error: error.message, userVote: existing.value as VoteValue };
-    }
-
-    nextUserVote = null;
-  } else {
-    const { error } = await supabase
-      .from("votes")
-      .update({ value: input.value, updated_at: new Date().toISOString() })
-      .eq("id", existing.id);
-
-    if (error) {
-      return { success: false, error: error.message, userVote: existing.value as VoteValue };
-    }
+  } catch (err) {
+    return {
+      success: false,
+      error: err instanceof Error ? err.message : "Failed to cast vote.",
+      userVote: null,
+    };
   }
 
   revalidatePath(input.path);
@@ -93,5 +57,5 @@ export async function castVote(input: CastVoteInput): Promise<CastVoteResult> {
     revalidatePath("/feed");
   }
 
-  return { success: true, userVote: nextUserVote };
+  return { success: true, userVote: input.value };
 }

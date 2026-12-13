@@ -16,9 +16,9 @@ export function isUuid(value: string): boolean {
   return UUID_RE.test(value.trim());
 }
 
-/** Visible handle for UI: username, email prefix, or Anonymous. */
+/** Visible handle for UI: username, or community when author is missing. */
 export function authorDisplayName(author: AuthorProfile | null | undefined): string {
-  if (!author) return "Anonymous";
+  if (!author) return "community";
 
   const username = author.username?.trim();
   if (username) return username.startsWith("@") ? username.slice(1) : username;
@@ -29,10 +29,10 @@ export function authorDisplayName(author: AuthorProfile | null | undefined): str
     if (prefix) return prefix;
   }
 
-  return "Anonymous";
+  return "community";
 }
 
-/** Portfolio path: prefer username, fall back to author id. */
+/** Portfolio path: prefer username, fall back to author id. Null when anonymous. */
 export function authorPortfolioHref(
   author: AuthorProfile | null | undefined,
   authorId?: string | null

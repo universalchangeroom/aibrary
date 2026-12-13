@@ -15,7 +15,6 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from "@/components/ui/tooltip";
-import { useAuth } from "@/hooks/use-auth";
 import type { MaxPropsEndorsementWithCurator } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
@@ -74,9 +73,8 @@ export function ThreadCard({
   maxPropsEndorsements: initialEndorsements = [],
 }: ThreadCardProps) {
   const router = useRouter();
-  const { user } = useAuth();
   const { openTab } = useReaderTabs();
-  const username = authorUsername.replace(/^@+/, "") || "anonymous";
+  const username = authorUsername.replace(/^@+/, "") || "community";
   const note = personalNote?.trim() || "";
   const hasPersonalNote = note.length > 0;
   const modelIconKey = (sourceModel?.trim() || modelName).trim();
@@ -126,12 +124,6 @@ export function ThreadCard({
     event.preventDefault();
     event.stopPropagation();
     setMenuOpen(false);
-
-    if (!user) {
-      router.push(`/login?next=${encodeURIComponent(`/feed`)}`);
-      return;
-    }
-
     setReportOpen(true);
   }
 

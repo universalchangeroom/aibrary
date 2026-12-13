@@ -1,4 +1,3 @@
-import { createClient } from "@supabase/supabase-js";
 import { revalidatePath } from "next/cache";
 import { NextResponse } from "next/server";
 
@@ -8,12 +7,7 @@ import {
   isArtifactType,
   type ArtifactType,
 } from "@/lib/artifact";
-import { getHonestStartBalance } from "@/lib/props-balance";
-import {
-  DAILY_PUBLISH_LIMIT,
-  isPublishAdmin,
-  startOfUtcDayIso,
-} from "@/lib/publish-quota";
+import { createServiceClient } from "@/lib/supabase/admin";
 import { normalizeSourceModelForStorage } from "@/lib/share-source-model";
 import { asChatMessages } from "@/lib/types";
 import { parseRawText } from "@/lib/parse-raw-text";
@@ -45,14 +39,6 @@ interface PublishThreadBody {
   summary?: unknown;
   tags?: unknown;
   is_public?: unknown;
-}
-
-function getBearerToken(request: Request): string | null {
-  const header = request.headers.get("authorization") ?? request.headers.get("Authorization");
-  if (!header) return null;
-
-  const match = header.match(/^Bearer\s+(.+)$/i);
-  return match?.[1]?.trim() || null;
 }
 
 function isMessageArray(value: unknown): value is { role: "user" | "assistant" | "system"; content: string }[] {
@@ -88,41 +74,11 @@ function sourceModelFromPayload(body: PublishThreadBody): string | null {
 }
 
 /**
- * POST /api/threads
- * Authorization: Bearer <supabase_access_token>
+ * POST /api/threads (zero-auth / open mode)
  * Body: { title, content, source_model?, source_url?, artifact_url?, artifact_type?, summary?, tags?, is_public? }
- *   `content` is the jsonb transcript: [{ role, content }].
- *   Aliases: `messages` (same array), `transcript` (raw Markdown string).
- *
- * Verifies the JWT via Supabase Auth, then inserts a public.threads row
- * owned by that user (author_id = auth user id).
+ * Inserts a public.threads row with author_id = null.
  */
 export async function POST(request: Request) {
-  const token = getBearerToken(request);
-
-  if (!token) {
-    return NextResponse.json(
-      {
-        success: false,
-        error: "Missing Authorization bearer token. Sign in to publish.",
-      },
-      { status: 401 }
-    );
-  }
-
-  const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
-  const anonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
-
-  if (!supabaseUrl || !anonKey) {
-    return NextResponse.json(
-      {
-        success: false,
-        error: "Supabase is not configured on the server.",
-      },
-      { status: 500 }
-    );
-  }
-
   let body: PublishThreadBody;
   try {
     body = (await request.json()) as PublishThreadBody;
@@ -232,98 +188,27 @@ export async function POST(request: Request) {
     );
   }
 
-  // Authenticate as the caller using their access token (RLS applies as that user).
-  const supabase = createClient(supabaseUrl, anonKey, {
-    global: {
-      headers: {
-        Authorization: `Bearer ${token}`,
-      },
-    },
-    auth: {
-      persistSession: false,
-      autoRefreshToken: false,
-      detectSessionInUrl: false,
-    },
-  });
-
-  const {
-    data: { user },
-    error: userError,
-  } = await supabase.auth.getUser(token);
-
-  if (userError || !user) {
-    return NextResponse.json(
-      {
-        success: false,
-        error: userError?.message || "Invalid or expired access token.",
-      },
-      { status: 401 }
-    );
-  }
-
-  // Ensure a profiles row exists (FK target for threads.author_id)
-  // with Honest Start Props if this is a brand-new profile.
-  const startingBalance = getHonestStartBalance();
-  const { error: profileError } = await supabase.from("profiles").upsert(
-    {
-      id: user.id,
-      username: user.email?.split("@")[0] ?? null,
-      token_balance: startingBalance,
-      timezone: "UTC",
-      last_token_reset: new Date().toISOString(),
-    },
-    { onConflict: "id", ignoreDuplicates: true }
-  );
-
-  if (profileError) {
-    // Non-fatal if the row already exists and upsert is restricted; try insert ignore path.
-    console.warn("[api/threads] profile upsert:", profileError.message);
-  }
-
-  // Daily publish quota (UTC day). Admins bypass entirely.
-  const { data: profileFlags } = await supabase
-    .from("profiles")
-    .select("is_admin")
-    .eq("id", user.id)
-    .maybeSingle();
-
-  const adminPublisher = isPublishAdmin(user, profileFlags?.is_admin);
-  if (!adminPublisher) {
-    const { count: publishedToday, error: quotaError } = await supabase
-      .from("threads")
-      .select("id", { count: "exact", head: true })
-      .eq("author_id", user.id)
-      .gte("created_at", startOfUtcDayIso());
-
-    if (quotaError) {
-      return NextResponse.json(
-        {
-          success: false,
-          error: quotaError.message || "Unable to verify publish quota.",
-        },
-        { status: 500 }
-      );
-    }
-
-    if ((publishedToday ?? 0) >= DAILY_PUBLISH_LIMIT) {
-      return NextResponse.json(
-        {
-          success: false,
-          error: `Daily publish limit reached (${DAILY_PUBLISH_LIMIT} curated threads per UTC day).`,
-        },
-        { status: 429 }
-      );
-    }
-  }
-
   // Image Markdown in any turn → hold for admin review off the public feed.
   const status = resolveThreadStatusForContent(messagesToInsert);
   const pendingReview = status === "pending_review";
 
+  let supabase;
+  try {
+    supabase = createServiceClient();
+  } catch {
+    return NextResponse.json(
+      {
+        success: false,
+        error: "Supabase is not configured on the server.",
+      },
+      { status: 500 }
+    );
+  }
+
   const { data: thread, error: insertError } = await supabase
     .from("threads")
     .insert({
-      author_id: user.id,
+      author_id: null,
       title,
       content: messagesToInsert,
       source_model: sourceModel,
@@ -348,12 +233,10 @@ export async function POST(request: Request) {
     );
   }
 
-  // On-demand ISR: refresh Discover when a thread is live on the public feed.
   if (!pendingReview) {
     revalidatePath("/feed");
   }
   revalidatePath(`/feed/${thread.id}`);
-  revalidatePath(`/user/${user.id}`);
 
   return NextResponse.json(
     {
@@ -363,7 +246,7 @@ export async function POST(request: Request) {
         id: thread.id,
         title: thread.title,
         created_at: thread.created_at,
-        author_id: user.id,
+        author_id: null,
         status: thread.status ?? status,
       },
     },

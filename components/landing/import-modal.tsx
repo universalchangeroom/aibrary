@@ -9,7 +9,6 @@ import {
   RichTextEditor,
   type RichTextEditorHandle,
 } from "@/components/rich-text-editor";
-import { AuthModal } from "@/components/auth/auth-modal";
 import { BookmarkletCard } from "@/components/import/bookmarklet-card";
 import {
   ScreenshotImportPanel,
@@ -28,7 +27,6 @@ import {
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { useAuth } from "@/hooks/use-auth";
 import {
   CHATSHARE_PENDING_HASH_KEY,
   CHATSHARE_PENDING_IMPORT_KEY,
@@ -193,9 +191,7 @@ export function ImportModal({
   triggerClassName,
 }: ImportModalProps) {
   const router = useRouter();
-  const { session, isLoading: isAuthLoading } = useAuth();
   const [open, setOpen] = useState(false);
-  const [authOpen, setAuthOpen] = useState(false);
   const [mode, setMode] = useState<ImportMode>("link");
   const [url, setUrl] = useState("");
   const [rawText, setRawText] = useState("");
@@ -456,7 +452,7 @@ export function ImportModal({
    * Pass an access token explicitly when resuming immediately after auth
    * (session from context may lag one tick).
    */
-  async function publishThread(accessToken: string, preview: ParsedPreview) {
+  async function publishThread(preview: ParsedPreview) {
     if (publishInFlightRef.current) return;
     publishInFlightRef.current = true;
     setError(null);
@@ -467,7 +463,6 @@ export function ImportModal({
         method: "POST",
         headers: {
           "Content-Type": "application/json",
-          Authorization: `Bearer ${accessToken}`,
         },
         body: JSON.stringify({
           title: preview.title || "Imported Thread",
@@ -597,62 +592,8 @@ export function ImportModal({
           : null);
     if (!preview || preview.messages.length === 0) return;
 
-    const accessToken = session?.access_token;
-    if (!accessToken) {
-      if (!result && (livePreview || preview)) {
-        setResult(livePreview ?? preview);
-      }
-      publishAfterAuthRef.current = true;
-      setAuthOpen(true);
-      setError(null);
-      return;
-    }
-
-    await publishThread(accessToken, preview);
+    await publishThread(preview);
   }
-
-  /** After sign-in/up from AuthModal, publish the draft if the user intended to. */
-  async function handleAuthSuccess() {
-    const preview =
-      result ?? (mode === "text" ? livePreview : mode === "screenshot" ? result : null);
-    if (!publishAfterAuthRef.current || !preview) return;
-
-    publishAfterAuthRef.current = false;
-
-    const { createClient } = await import("@/lib/supabase/client");
-    const supabase = createClient();
-    const {
-      data: { session: freshSession },
-    } = await supabase.auth.getSession();
-
-    const token = freshSession?.access_token ?? session?.access_token;
-    if (!token) {
-      setError(
-        "Signed in, but no access token was available. Try publishing again."
-      );
-      return;
-    }
-
-    await publishThread(token, preview);
-  }
-
-  // If auth state becomes available while a publish was deferred, resume once.
-  useEffect(() => {
-    if (
-      !publishAfterAuthRef.current ||
-      !session?.access_token ||
-      !result ||
-      isPublishing ||
-      authOpen
-    ) {
-      return;
-    }
-
-    const token = session.access_token;
-    publishAfterAuthRef.current = false;
-    void publishThread(token, result);
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- resume only when session appears after deferred publish
-  }, [session?.access_token, result, isPublishing, authOpen]);
 
   async function handleImport(event: FormEvent) {
     event.preventDefault();
@@ -870,9 +811,7 @@ export function ImportModal({
                   <Button
                     type="button"
                     onClick={() => void handlePublish()}
-                    disabled={
-                      isPublishing || isAuthLoading || !publishablePreview
-                    }
+                    disabled={isPublishing || !publishablePreview}
                   >
                     {isPublishing ? (
                       <>
@@ -882,7 +821,7 @@ export function ImportModal({
                     ) : (
                       <>
                         <Upload className="h-4 w-4" />
-                        {session ? "Publish Thread" : "Sign in & Publish"}
+                        Publish Thread
                       </>
                     )}
                   </Button>
@@ -1116,7 +1055,7 @@ export function ImportModal({
                       type="button"
                       onClick={() => void handlePublish()}
                       disabled={
-                        !livePreview || isPublishing || isAuthLoading
+                        !livePreview || isPublishing
                       }
                     >
                       {isPublishing ? (
@@ -1127,7 +1066,7 @@ export function ImportModal({
                       ) : (
                         <>
                           <Upload className="h-4 w-4" />
-                          {session ? "Publish Thread" : "Sign in & Publish"}
+                          Publish Thread
                         </>
                       )}
                     </Button>
@@ -1221,7 +1160,7 @@ export function ImportModal({
                         type="button"
                         onClick={() => void handlePublish()}
                         disabled={
-                          !screenshotPreview || isPublishing || isAuthLoading
+                          !screenshotPreview || isPublishing
                         }
                       >
                         {isPublishing ? (
@@ -1232,7 +1171,7 @@ export function ImportModal({
                         ) : (
                           <>
                             <Upload className="h-4 w-4" />
-                            {session ? "Publish Thread" : "Sign in & Publish"}
+                            Publish Thread
                           </>
                         )}
                       </Button>
@@ -1280,20 +1219,6 @@ export function ImportModal({
       </DialogContent>
     </Dialog>
 
-    <AuthModal
-      open={authOpen}
-      onOpenChange={(next) => {
-        setAuthOpen(next);
-        if (!next && !session) {
-          // User dismissed auth without signing in — drop pending publish flag only.
-          publishAfterAuthRef.current = false;
-        }
-      }}
-      redirectTo={null}
-      onSuccess={() => {
-        void handleAuthSuccess();
-      }}
-    />
     </>
   );
 }

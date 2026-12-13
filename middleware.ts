@@ -1,10 +1,12 @@
 import { NextResponse, type NextRequest } from "next/server";
 
-import { updateSession } from "@/lib/supabase/middleware";
-
 const SCRAPER_USER_AGENT_RE =
   /curl|wget|python-requests|aiohttp|scrapy|httpclient|postmanruntime|headlesschrome|phantomjs/i;
 
+/**
+ * Zero-auth mode: no session refresh, cookie gates, or /share → login redirects.
+ * Only blocks obvious scrapers and incomplete browser headers on feed/thread docs.
+ */
 export async function middleware(request: NextRequest) {
   const userAgent = request.headers.get("user-agent")?.trim() ?? "";
 
@@ -40,7 +42,7 @@ export async function middleware(request: NextRequest) {
     );
   }
 
-  return await updateSession(request);
+  return NextResponse.next();
 }
 
 export const config = {

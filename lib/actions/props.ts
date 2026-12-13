@@ -65,32 +65,8 @@ type ToggleStarResult =
  * Used by the client header so Discover can stay ISR-friendly.
  */
 export async function getViewerPropsBalance(): Promise<number | null> {
-  const supabase = await createClient();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
-
-  if (!user) return null;
-
-  const decayResult = await evaluatePropsDecay(user.id);
-  if (decayResult.success && decayResult.profile) {
-    return asTokenBalance(decayResult.profile.token_balance);
-  }
-
-  const ensured = await ensureViewerPropsBalance(supabase, user.id);
-  return ensured.balance;
-}
-
-function sumTransactionAmounts(
-  rows: Array<{ amount?: unknown }> | null | undefined
-): number {
-  return (rows ?? []).reduce((sum, row) => {
-    const amount =
-      typeof row.amount === "number" && Number.isFinite(row.amount)
-        ? Math.floor(row.amount)
-        : 0;
-    return sum + Math.max(0, amount);
-  }, 0);
+  // Zero-auth open mode: no wallet — UI can show a generous open balance.
+  return 999;
 }
 
 type SupabaseServerClient = Awaited<ReturnType<typeof createClient>>;
@@ -286,22 +262,24 @@ export async function giveProps(
     return { success: false, error: "Props amount must be a positive integer." };
   }
 
-  const supabase = await createClient();
-  const {
-    data: { user },
-    error: userError,
-  } = await supabase.auth.getUser();
-
-  if (userError || !user) {
-    return { success: false, error: "You must be signed in to give Props." };
+  // Zero-auth open mode: no wallet / login — credit the thread directly.
+  let admin: ReturnType<
+    typeof import("@/lib/supabase/admin").createServiceClient
+  >;
+  try {
+    const { createServiceClient } = await import("@/lib/supabase/admin");
+    admin = createServiceClient();
+  } catch (err) {
+    return {
+      success: false,
+      error:
+        err instanceof Error
+          ? err.message
+          : "Service role is required to give Props.",
+    };
   }
 
-  const decayResult = await evaluatePropsDecay(user.id);
-  if (!decayResult.success) {
-    return decayResult;
-  }
-
-  const { data: thread, error: threadError } = await supabase
+  const { data: thread, error: threadError } = await admin
     .from("threads")
     .select("id, author_id, total_tokens")
     .eq("id", threadId)
@@ -311,224 +289,53 @@ export async function giveProps(
     return { success: false, error: threadError?.message || "Thread not found." };
   }
 
-  if (thread.author_id === user.id) {
-    return {
-      success: false,
-      error: "You cannot give Props to your own chat.",
-    };
-  }
-
-  const { data: priorGifts, error: priorError } = await supabase
-    .from("token_transactions")
-    .select("amount")
-    .eq("giver_id", user.id)
-    .eq("thread_id", threadId);
-
-  if (priorError) {
-    return { success: false, error: priorError.message };
-  }
-
-  const previouslyGiven = sumTransactionAmounts(priorGifts);
-  if (previouslyGiven + amount > PROPS_INFLUENCE_CAP) {
-    const remaining = Math.max(0, PROPS_INFLUENCE_CAP - previouslyGiven);
-    return {
-      success: false,
-      error:
-        remaining === 0
-          ? `You have reached the ${PROPS_INFLUENCE_CAP}-Prop Influence Cap for this thread.`
-          : `Influence Cap: you can give at most ${remaining} more Props to this thread (${PROPS_INFLUENCE_CAP} total).`,
-    };
-  }
-
-  // Prefer profile returned from decay/ensure so we never fail on a missing row.
-  let profile = decayResult.profile;
-  if (!profile) {
-    const ensured = await ensureViewerPropsBalance(supabase, user.id);
-    if (!ensured.profile) {
-      return {
-        success: false,
-        error:
-          ("error" in ensured && ensured.error) ||
-          "Unable to load your token balance.",
-      };
-    }
-    profile = ensured.profile;
-  }
-
-  const balance = asTokenBalance(profile.token_balance) ?? 0;
-  if (amount > balance) {
-    return { success: false, error: "Insufficient Props balance." };
-  }
-
-  const nextBalance = balance - amount;
+  const previouslyGiven = 0;
+  const remainingBalance = 999;
   const threadTotal =
     typeof thread.total_tokens === "number" ? thread.total_tokens : 0;
   const nextTotal = threadTotal + amount;
 
-  // Profile token_balance UPDATE can silently affect 0 rows under RLS
-  // (same class of failure that blocked thread total_tokens for givers).
-  // Use the service role and require a returned row with the DB balance.
-  let deductError: { message: string } | null = null;
-  let remainingBalance: number | null = null;
-  let admin: ReturnType<
-    typeof import("@/lib/supabase/admin").createServiceClient
-  > | null = null;
+  const { data: updatedThread, error: addError } = await admin
+    .from("threads")
+    .update({ total_tokens: nextTotal, props_count: nextTotal })
+    .eq("id", threadId)
+    .select("id, total_tokens, props_count")
+    .maybeSingle();
 
-  try {
-    const { createServiceClient } = await import("@/lib/supabase/admin");
-    admin = createServiceClient();
-    const { data: updatedProfile, error } = await admin
-      .from("profiles")
-      .update({ token_balance: nextBalance })
-      .eq("id", user.id)
-      .select("id, token_balance")
-      .maybeSingle();
-
-    const dbBalance = asTokenBalance(updatedProfile?.token_balance);
-
-    console.log("[giveProps] profile deduct", {
-      userId: user.id,
-      startingBalance: balance,
-      amount,
-      nextBalance,
-      updatedProfile,
-      dbBalance,
-      error: error?.message ?? null,
-    });
-
-    if (error) {
-      deductError = error;
-    } else if (!updatedProfile) {
-      deductError = {
-        message: "Failed to deduct Props (no profile row updated).",
-      };
-    } else if (dbBalance == null) {
-      deductError = {
-        message: "Failed to deduct Props (DB returned a non-numeric balance).",
-      };
-    } else if (dbBalance !== nextBalance) {
-      deductError = {
-        message: `Props deduct mismatch: expected ${nextBalance}, DB returned ${dbBalance}.`,
-      };
-    } else {
-      remainingBalance = dbBalance;
-    }
-  } catch (err) {
-    deductError = {
-      message:
-        err instanceof Error
-          ? err.message
-          : "Service role is required to deduct Props.",
-    };
-  }
-
-  if (deductError || remainingBalance == null) {
+  if (addError || !updatedThread) {
     return {
       success: false,
-      error: deductError?.message || "Failed to deduct Props.",
+      error: addError?.message || "Failed to update thread Props total.",
     };
   }
 
-  // Authors-only UPDATE RLS blocks givers from bumping total_tokens.
-  // Use the service role for this column increment only.
-  let addError: { message: string } | null = null;
-  try {
-    if (!admin) {
-      const { createServiceClient } = await import("@/lib/supabase/admin");
-      admin = createServiceClient();
-    }
-    const { data: updatedThread, error } = await admin
-      .from("threads")
-      .update({ total_tokens: nextTotal, props_count: nextTotal })
-      .eq("id", threadId)
-      .select("id, total_tokens, props_count")
-      .maybeSingle();
-
-    if (error) {
-      addError = error;
-    } else if (!updatedThread) {
-      addError = { message: "Failed to update thread Props total." };
-    }
-  } catch (err) {
-    addError = {
-      message:
-        err instanceof Error
-          ? err.message
-          : "Service role is required to credit thread Props.",
-    };
-  }
-
-  if (addError) {
-    // Rollback giver balance with service role so we do not leave a partial spend.
-    if (admin) {
-      await admin
-        .from("profiles")
-        .update({ token_balance: balance })
-        .eq("id", user.id);
-    }
-    return { success: false, error: addError.message };
-  }
-
-  const { error: ledgerError } = await supabase.from("token_transactions").insert({
-    giver_id: user.id,
+  await admin.from("token_transactions").insert({
+    giver_id: null,
     thread_id: threadId,
     amount,
   });
-
-  if (ledgerError) {
-    return { success: false, error: ledgerError.message };
-  }
-
-  if (profile.auto_unstar !== false) {
-    const { error: unstarError } = await supabase
-      .from("starred_threads")
-      .delete()
-      .eq("user_id", user.id)
-      .eq("thread_id", threadId);
-    if (unstarError) {
-      return { success: false, error: unstarError.message };
-    }
-  }
 
   const viewerGivenTotal = previouslyGiven + amount;
   const reachedMaxProps = viewerGivenTotal >= PROPS_INFLUENCE_CAP;
 
   if (reachedMaxProps) {
-    const endorsement = await ensureMaxPropsEndorsement(
-      supabase,
-      threadId,
-      user.id
-    );
-    if (!endorsement.ok) {
-      console.error(
-        "[giveProps] failed to ensure max props endorsement:",
-        endorsement.error
-      );
-    }
+    await admin.from("max_props_endorsements").insert({
+      thread_id: threadId,
+      user_id: null,
+      comment: null,
+    });
   }
 
-  // On-demand ISR: Discover feed rankings + thread Props total.
-  // Discover lives at `/feed`; thread detail at `/feed/[id]`.
   revalidatePath("/", "layout");
   revalidatePath("/");
   revalidatePath("/feed");
   revalidatePath(`/feed/${threadId}`);
-  revalidatePath(`/user/${user.id}`);
   if (thread.author_id) {
     revalidatePath(`/user/${thread.author_id}`);
   }
 
-  console.log("[giveProps] success", {
-    userId: user.id,
-    remainingBalance,
-    totalTokens: nextTotal,
-    viewerGivenTotal,
-    reachedMaxProps,
-  });
-
   return {
     success: true,
-    // Always the value returned by the service-role SELECT after UPDATE.
     remainingBalance,
     totalTokens: nextTotal,
     viewerGivenTotal,
@@ -542,131 +349,11 @@ export async function giveProps(
  * wallet balance is NOT refunded — burned Props are gone permanently.
  */
 export async function retractProps(
-  threadId: string
+  _threadId: string
 ): Promise<RetractPropsResult> {
-  if (!threadId) {
-    return { success: false, error: "Missing thread id." };
-  }
-
-  const supabase = await createClient();
-  const {
-    data: { user },
-    error: userError,
-  } = await supabase.auth.getUser();
-
-  if (userError || !user) {
-    return { success: false, error: "You must be signed in to retract Props." };
-  }
-
-  const { data: gifts, error: giftsError } = await supabase
-    .from("token_transactions")
-    .select("id, amount")
-    .eq("giver_id", user.id)
-    .eq("thread_id", threadId);
-
-  if (giftsError) {
-    return { success: false, error: giftsError.message };
-  }
-
-  const burnedAmount = sumTransactionAmounts(gifts);
-  if (burnedAmount <= 0 || !gifts || gifts.length === 0) {
-    return {
-      success: false,
-      error: "You have not given any Props to this thread.",
-    };
-  }
-
-  const { data: thread, error: threadError } = await supabase
-    .from("threads")
-    .select("id, author_id, total_tokens")
-    .eq("id", threadId)
-    .single();
-
-  if (threadError || !thread) {
-    return { success: false, error: threadError?.message || "Thread not found." };
-  }
-
-  const threadTotal =
-    typeof thread.total_tokens === "number" ? thread.total_tokens : 0;
-  const nextTotal = Math.max(0, threadTotal - burnedAmount);
-
-  let admin: ReturnType<
-    typeof import("@/lib/supabase/admin").createServiceClient
-  >;
-
-  try {
-    const { createServiceClient } = await import("@/lib/supabase/admin");
-    admin = createServiceClient();
-  } catch (err) {
-    return {
-      success: false,
-      error:
-        err instanceof Error
-          ? err.message
-          : "Service role is required to retract Props.",
-    };
-  }
-
-  // No DELETE RLS on token_transactions for givers — burn via service role.
-  // Intentionally does NOT credit profiles.token_balance (Burn Rule).
-  const { error: deleteError } = await admin
-    .from("token_transactions")
-    .delete()
-    .eq("giver_id", user.id)
-    .eq("thread_id", threadId);
-
-  if (deleteError) {
-    return { success: false, error: deleteError.message };
-  }
-
-  const { data: updatedThread, error: totalError } = await admin
-    .from("threads")
-    .update({ total_tokens: nextTotal, props_count: nextTotal })
-    .eq("id", threadId)
-    .select("id, total_tokens, props_count")
-    .maybeSingle();
-
-  if (totalError) {
-    return { success: false, error: totalError.message };
-  }
-
-  if (!updatedThread) {
-    return { success: false, error: "Failed to update thread Props total." };
-  }
-
-  // Drop Max Props curator endorsement once influence falls below the cap.
-  const endorsementDelete = await deleteMaxPropsEndorsement(
-    supabase,
-    threadId,
-    user.id
-  );
-  if (!endorsementDelete.ok) {
-    console.error(
-      "[retractProps] failed to delete max props endorsement:",
-      endorsementDelete.error
-    );
-  }
-
-  const syncedTotal =
-    typeof updatedThread.total_tokens === "number"
-      ? Math.max(0, updatedThread.total_tokens)
-      : nextTotal;
-
-  // On-demand ISR: Discover feed rankings + thread Props total (Burn Rule).
-  // Discover lives at `/feed`; thread detail at `/feed/[id]`.
-  revalidatePath("/", "layout");
-  revalidatePath("/");
-  revalidatePath("/feed");
-  revalidatePath(`/feed/${threadId}`);
-  revalidatePath(`/user/${user.id}`);
-  if (thread.author_id) {
-    revalidatePath(`/user/${thread.author_id}`);
-  }
-
   return {
-    success: true,
-    burnedAmount,
-    totalTokens: syncedTotal,
+    success: false,
+    error: "Props retraction is unavailable in open mode.",
   };
 }
 
@@ -674,199 +361,78 @@ export async function retractProps(
  * Loads the current user's Max Props curator note for a thread (if any).
  */
 export async function getMyMaxPropsEndorsement(
-  threadId: string
+  _threadId: string
 ): Promise<GetCuratorNoteResult> {
-  if (!threadId) {
-    return { success: false, error: "Missing thread id." };
-  }
-
-  const supabase = await createClient();
-  const {
-    data: { user },
-    error: userError,
-  } = await supabase.auth.getUser();
-
-  if (userError || !user) {
-    return { success: false, error: "You must be signed in." };
-  }
-
-  const { data: gifts, error: giftsError } = await supabase
-    .from("token_transactions")
-    .select("amount")
-    .eq("giver_id", user.id)
-    .eq("thread_id", threadId);
-
-  if (giftsError) {
-    return { success: false, error: giftsError.message };
-  }
-
-  const givenTotal = sumTransactionAmounts(gifts);
-  if (givenTotal >= PROPS_INFLUENCE_CAP) {
-    const ensured = await ensureMaxPropsEndorsement(supabase, threadId, user.id);
-    if (!ensured.ok) {
-      return {
-        success: false,
-        error: ensured.error || "Failed to load Max Props endorsement.",
-      };
-    }
-  }
-
-  const { data, error } = await supabase
-    .from("max_props_endorsements")
-    .select("comment")
-    .eq("thread_id", threadId)
-    .eq("user_id", user.id)
-    .maybeSingle();
-
-  if (error) {
-    return { success: false, error: error.message };
-  }
-
-  return {
-    success: true,
-    hasEndorsement: Boolean(data),
-    comment: data?.comment ?? null,
-  };
+  return { success: true, comment: null, hasEndorsement: false };
 }
 
 /**
  * Publishes or updates the optional curator note for a Max Props endorsement.
+ * Zero-auth: attaches the note to the newest null-user endorsement for the thread.
  */
 export async function publishMaxPropsCuratorNote(
   threadId: string,
   comment: string
 ): Promise<CuratorNoteResult> {
+  const trimmed = comment.trim();
   if (!threadId) {
     return { success: false, error: "Missing thread id." };
   }
-
-  const trimmed = comment.trim();
   if (trimmed.length > MAX_PROPS_ENDORSEMENT_COMMENT_LENGTH) {
     return {
       success: false,
-      error: `Curator notes can be at most ${MAX_PROPS_ENDORSEMENT_COMMENT_LENGTH.toLocaleString()} characters.`,
+      error: `Curator note must be at most ${MAX_PROPS_ENDORSEMENT_COMMENT_LENGTH} characters.`,
     };
   }
 
-  const supabase = await createClient();
-  const {
-    data: { user },
-    error: userError,
-  } = await supabase.auth.getUser();
+  try {
+    const { createServiceClient } = await import("@/lib/supabase/admin");
+    const admin = createServiceClient();
+    const note = trimmed.length > 0 ? trimmed : null;
 
-  if (userError || !user) {
+    const { data: existing } = await admin
+      .from("max_props_endorsements")
+      .select("id")
+      .eq("thread_id", threadId)
+      .is("user_id", null)
+      .order("created_at", { ascending: false })
+      .limit(1)
+      .maybeSingle();
+
+    if (existing?.id) {
+      const { error } = await admin
+        .from("max_props_endorsements")
+        .update({ comment: note, updated_at: new Date().toISOString() })
+        .eq("id", existing.id);
+      if (error) return { success: false, error: error.message };
+    } else {
+      const { error } = await admin.from("max_props_endorsements").insert({
+        thread_id: threadId,
+        user_id: null,
+        comment: note,
+      });
+      if (error) return { success: false, error: error.message };
+    }
+
+    revalidatePath("/feed");
+    revalidatePath(`/feed/${threadId}`);
+    return { success: true, comment: note };
+  } catch (err) {
     return {
       success: false,
-      error: "You must be signed in to publish a curator note.",
+      error:
+        err instanceof Error ? err.message : "Failed to save curator note.",
     };
   }
-
-  const { data: gifts, error: giftsError } = await supabase
-    .from("token_transactions")
-    .select("amount")
-    .eq("giver_id", user.id)
-    .eq("thread_id", threadId);
-
-  if (giftsError) {
-    return { success: false, error: giftsError.message };
-  }
-
-  const givenTotal = sumTransactionAmounts(gifts);
-  if (givenTotal < PROPS_INFLUENCE_CAP) {
-    return {
-      success: false,
-      error: `Award ${PROPS_INFLUENCE_CAP} Props to unlock a curator note.`,
-    };
-  }
-
-  const ensured = await ensureMaxPropsEndorsement(supabase, threadId, user.id);
-  if (!ensured.ok) {
-    return {
-      success: false,
-      error: ensured.error || "Failed to create Max Props endorsement.",
-    };
-  }
-
-  const nextComment = trimmed.length > 0 ? trimmed : null;
-
-  const { data: updated, error: updateError } = await supabase
-    .from("max_props_endorsements")
-    .update({ comment: nextComment })
-    .eq("thread_id", threadId)
-    .eq("user_id", user.id)
-    .select("comment")
-    .maybeSingle();
-
-  if (updateError) {
-    return { success: false, error: updateError.message };
-  }
-
-  if (!updated) {
-    return { success: false, error: "Failed to save curator note." };
-  }
-
-  revalidatePath(`/feed/${threadId}`);
-  revalidatePath("/feed");
-
-  return {
-    success: true,
-    comment: updated.comment ?? null,
-  };
 }
 
 /**
  * Toggles whether the current user has starred a thread.
  */
-export async function toggleStar(threadId: string): Promise<ToggleStarResult> {
-  if (!threadId) {
-    return { success: false, error: "Missing thread id." };
-  }
-
-  const supabase = await createClient();
-  const {
-    data: { user },
-    error: userError,
-  } = await supabase.auth.getUser();
-
-  if (userError || !user) {
-    return { success: false, error: "You must be signed in to star threads." };
-  }
-
-  const { data: existing, error: existingError } = await supabase
-    .from("starred_threads")
-    .select("user_id, thread_id")
-    .eq("user_id", user.id)
-    .eq("thread_id", threadId)
-    .maybeSingle();
-
-  if (existingError) {
-    return { success: false, error: existingError.message };
-  }
-
-  if (existing) {
-    const { error: deleteError } = await supabase
-      .from("starred_threads")
-      .delete()
-      .eq("user_id", user.id)
-      .eq("thread_id", threadId);
-
-    if (deleteError) {
-      return { success: false, error: deleteError.message };
-    }
-
-    revalidatePath(`/feed/${threadId}`);
-    return { success: true, starred: false };
-  }
-
-  const { error: insertError } = await supabase.from("starred_threads").insert({
-    user_id: user.id,
-    thread_id: threadId,
-  });
-
-  if (insertError) {
-    return { success: false, error: insertError.message };
-  }
-
-  revalidatePath(`/feed/${threadId}`);
-  return { success: true, starred: true };
+export async function toggleStar(_threadId: string): Promise<ToggleStarResult> {
+  return {
+    success: false,
+    error: "Starring is unavailable in open mode.",
+  };
 }
+
