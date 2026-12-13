@@ -17,6 +17,13 @@ type AuthView = "signin" | "forgot";
 const pillInputClassName =
   "w-full rounded-full border border-white/35 bg-black/20 px-5 py-3 text-sm text-white placeholder:text-white/40 shadow-[inset_0_0_0_1px_rgba(255,255,255,0.04)] backdrop-blur-sm transition-all focus:border-pink-400/70 focus:outline-none focus:ring-1 focus:ring-pink-400/50 disabled:cursor-not-allowed disabled:opacity-60";
 
+const VERIFICATION_ERROR_COPY: Record<string, string> = {
+  pkce_mismatch:
+    "That verification link was opened in a different browser than the one used to sign up. Please try signing in below, or request a new link from the same browser.",
+  verification_failed:
+    "That verification link expired or was opened in a different browser. Please try signing in below, or request a new link.",
+};
+
 export function LoginForm() {
   const searchParams = useSearchParams();
   const nextPath = searchParams.get("next") || "/feed";
@@ -32,11 +39,11 @@ export function LoginForm() {
   // Surface verification outcomes when AuthUrlHandler sends users here.
   useEffect(() => {
     const verified = searchParams.get("verified");
-    const message = searchParams.get("message");
+    const errorSlug = searchParams.get("error");
     if (verified === "0") {
       setError(
-        message?.trim() ||
-          "Email link is invalid or has expired. Request a new confirmation email."
+        (errorSlug && VERIFICATION_ERROR_COPY[errorSlug]) ||
+          VERIFICATION_ERROR_COPY.verification_failed
       );
       return;
     }

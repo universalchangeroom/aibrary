@@ -25,14 +25,49 @@ function isPrefetchRequest(request: NextRequest): boolean {
   );
 }
 
+type CookieToSet = {
+  name: string;
+  value: string;
+  options?: Record<string, unknown>;
+};
+
+/**
+ * Rate limits / network blips must not wipe sb-*-auth-token via setAll.
+ * Only treat definitive auth failures as grounds to apply cookie clears.
+ */
+function isTransientAuthError(error: {
+  message?: string;
+  status?: number;
+  code?: string;
+  name?: string;
+} | null): boolean {
+  if (!error) return false;
+
+  const status = error.status;
+  const code = (error.code ?? "").toLowerCase();
+  const message = (error.message ?? "").toLowerCase();
+  const name = (error.name ?? "").toLowerCase();
+
+  if (status === 429 || code === "over_request_rate_limit") return true;
+  if (name.includes("retryable") || name.includes("fetcherror")) return true;
+  if (message.includes("network") || message.includes("fetch failed")) {
+    return true;
+  }
+  if (message.includes("failed to fetch") || message.includes("timeout")) {
+    return true;
+  }
+
+  return false;
+}
+
 /**
  * Refreshes the Supabase Auth session from cookies and returns a response
  * that carries any updated auth cookies. Also redirects unauthenticated
  * visitors away from protected routes.
  *
- * Uses getClaims() (local JWT verify / JWKS) instead of getUser() so middleware
- * does not hit Auth /user on every RSC flight and server action — that pattern
- * was tripping over_request_rate_limit and clearing sessions.
+ * Cookie writes from getUser() are buffered and discarded when Auth returns a
+ * transient error (e.g. over_request_rate_limit), so we never Set-Cookie
+ * maxAge=0 wipe a still-valid session on /feed after login.
  */
 export async function updateSession(request: NextRequest) {
   const pathname = request.nextUrl.pathname;
@@ -73,9 +108,19 @@ export async function updateSession(request: NextRequest) {
     return NextResponse.next({ request });
   }
 
+  const authCookiesSnapshot = request.cookies
+    .getAll()
+    .filter(
+      (cookie) =>
+        cookie.name.startsWith("sb-") && cookie.name.includes("-auth-token")
+    );
+
   let supabaseResponse = NextResponse.next({
     request,
   });
+
+  const bufferedCookies: CookieToSet[] = [];
+  const bufferedHeaders: Record<string, string> = {};
 
   const supabase = createServerClient(
     process.env.NEXT_PUBLIC_SUPABASE_URL!,
@@ -89,29 +134,49 @@ export async function updateSession(request: NextRequest) {
           return request.cookies.getAll();
         },
         setAll(cookiesToSet, headers) {
+          // Buffer only — apply to the outgoing response after we know getUser
+          // did not fail transiently. Still mirror onto the request object so
+          // in-flight refresh reads see new values when the call succeeds.
           cookiesToSet.forEach(({ name, value }) =>
             request.cookies.set(name, value)
           );
-          supabaseResponse = NextResponse.next({
-            request,
-          });
-          cookiesToSet.forEach(({ name, value, options }) =>
-            supabaseResponse.cookies.set(name, value, options)
-          );
-          Object.entries(headers).forEach(([key, value]) =>
-            supabaseResponse.headers.set(key, value)
-          );
+          bufferedCookies.push(...cookiesToSet);
+          Object.assign(bufferedHeaders, headers);
         },
       },
     }
   );
 
-  // Prefer getClaims over getUser: verifies JWT locally when the project uses
-  // asymmetric signing keys, instead of calling Auth /user on every request.
-  const { data: claimsData } = await supabase.auth.getClaims();
-  const hasUser = Boolean(claimsData?.claims?.sub);
+  const {
+    data: { user },
+    error,
+  } = await supabase.auth.getUser();
 
-  if (!hasUser && isShareRoute) {
+  if (isTransientAuthError(error)) {
+    // Restore request cookie view and return without Set-Cookie clears.
+    authCookiesSnapshot.forEach((cookie) => {
+      request.cookies.set(cookie.name, cookie.value);
+    });
+    console.warn(
+      "[middleware] transient auth error; preserving session cookies:",
+      error?.message ?? error
+    );
+    return NextResponse.next({ request });
+  }
+
+  if (bufferedCookies.length > 0) {
+    supabaseResponse = NextResponse.next({
+      request,
+    });
+    bufferedCookies.forEach(({ name, value, options }) =>
+      supabaseResponse.cookies.set(name, value, options)
+    );
+    Object.entries(bufferedHeaders).forEach(([key, value]) =>
+      supabaseResponse.headers.set(key, value)
+    );
+  }
+
+  if (!user && isShareRoute) {
     const url = request.nextUrl.clone();
     url.pathname = "/login";
     url.searchParams.set("next", pathname);

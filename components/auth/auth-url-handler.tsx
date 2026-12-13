@@ -4,6 +4,18 @@ import { useEffect, useRef } from "react";
 
 import { createClient } from "@/lib/supabase/client";
 
+function verificationErrorSlug(message: string | undefined): string {
+  const text = (message ?? "").toLowerCase();
+  if (
+    text.includes("pkce") ||
+    text.includes("code verifier") ||
+    text.includes("both auth code and code verifier")
+  ) {
+    return "pkce_mismatch";
+  }
+  return "verification_failed";
+}
+
 /**
  * Handles auth links that land on the app with PKCE `?code=` or recovery
  * tokens in the URL hash (common when Supabase falls back to Site URL).
@@ -60,10 +72,7 @@ export function AuthUrlHandler() {
         console.error("[auth] exchangeCodeForSession failed:", error.message);
         const login = new URL("/login", window.location.origin);
         login.searchParams.set("verified", "0");
-        login.searchParams.set(
-          "message",
-          error.message || "Email link is invalid or has expired."
-        );
+        login.searchParams.set("error", verificationErrorSlug(error.message));
         window.location.replace(login.pathname + login.search);
         return;
       }

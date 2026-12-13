@@ -20,6 +20,9 @@ export type AuthContextValue = {
 
 const AuthContext = createContext<AuthContextValue | undefined>(undefined);
 
+/** Min gap between focus/visibility session re-checks (avoids Auth spam). */
+const SESSION_RECHECK_THROTTLE_MS = 15_000;
+
 /**
  * Events that should install a non-null session into React state.
  * INITIAL_SESSION is intentionally omitted here — bootstrap uses getSession(),
@@ -39,8 +42,8 @@ const SESSION_UPDATE_EVENTS = new Set([
  *
  * Bootstraps from cookie storage via getSession(), then follows
  * onAuthStateChange — but only clears the user on an explicit SIGNED_OUT.
- * Blindly applying every callback (especially INITIAL_SESSION with null)
- * was causing the header to flash @username then snap back to "Sign In".
+ * Also re-reads cookies on focus/visibility (throttled) so a session
+ * established in another tab or after a hard login navigation is picked up.
  */
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [user, setUser] = useState<User | null>(null);
@@ -50,12 +53,29 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     const supabase = createClient();
     let isMounted = true;
+    let lastRecheckAt = 0;
 
-    void supabase.auth.getSession().then(({ data: { session: activeSession } }) => {
-      if (!isMounted) return;
+    function applySession(activeSession: Session | null) {
       setSession(activeSession);
       setUser(activeSession?.user ?? null);
       setIsLoading(false);
+    }
+
+    function recheckSessionFromCookies() {
+      const now = Date.now();
+      if (now - lastRecheckAt < SESSION_RECHECK_THROTTLE_MS) return;
+      lastRecheckAt = now;
+
+      void supabase.auth.getSession().then(({ data: { session: activeSession } }) => {
+        if (!isMounted) return;
+        applySession(activeSession);
+      });
+    }
+
+    void supabase.auth.getSession().then(({ data: { session: activeSession } }) => {
+      if (!isMounted) return;
+      lastRecheckAt = Date.now();
+      applySession(activeSession);
     });
 
     const {
@@ -64,22 +84,33 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       if (!isMounted) return;
 
       if (event === "SIGNED_OUT") {
-        setSession(null);
-        setUser(null);
-        setIsLoading(false);
+        applySession(null);
         return;
       }
 
       if (nextSession && SESSION_UPDATE_EVENTS.has(event)) {
-        setSession(nextSession);
-        setUser(nextSession.user);
-        setIsLoading(false);
+        applySession(nextSession);
       }
     });
+
+    function onFocus() {
+      recheckSessionFromCookies();
+    }
+
+    function onVisibilityChange() {
+      if (document.visibilityState === "visible") {
+        recheckSessionFromCookies();
+      }
+    }
+
+    window.addEventListener("focus", onFocus);
+    document.addEventListener("visibilitychange", onVisibilityChange);
 
     return () => {
       isMounted = false;
       subscription.unsubscribe();
+      window.removeEventListener("focus", onFocus);
+      document.removeEventListener("visibilitychange", onVisibilityChange);
     };
   }, []);
 
