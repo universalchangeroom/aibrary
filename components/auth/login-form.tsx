@@ -1,14 +1,15 @@
 "use client";
 
 import Link from "next/link";
-import { useRouter, useSearchParams } from "next/navigation";
-import { useState, type FormEvent } from "react";
+import { useSearchParams } from "next/navigation";
+import { useEffect, useState, type FormEvent } from "react";
 import { Loader2 } from "lucide-react";
 
 import {
   requestPasswordReset,
   validateAuthEmail,
 } from "@/components/auth/forgot-password-panel";
+import { waitForSupabaseAuthCookie } from "@/lib/supabase/auth-cookie";
 import { createClient } from "@/lib/supabase/client";
 
 type AuthView = "signin" | "forgot";
@@ -17,7 +18,6 @@ const pillInputClassName =
   "w-full rounded-full border border-white/35 bg-black/20 px-5 py-3 text-sm text-white placeholder:text-white/40 shadow-[inset_0_0_0_1px_rgba(255,255,255,0.04)] backdrop-blur-sm transition-all focus:border-pink-400/70 focus:outline-none focus:ring-1 focus:ring-pink-400/50 disabled:cursor-not-allowed disabled:opacity-60";
 
 export function LoginForm() {
-  const router = useRouter();
   const searchParams = useSearchParams();
   const nextPath = searchParams.get("next") || "/feed";
 
@@ -27,6 +27,32 @@ export function LoginForm() {
   const [error, setError] = useState<string | null>(null);
   const [info, setInfo] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const isExchangingCode = Boolean(searchParams.get("code"));
+
+  // Surface verification outcomes when AuthUrlHandler sends users here.
+  useEffect(() => {
+    const verified = searchParams.get("verified");
+    const message = searchParams.get("message");
+    if (verified === "0") {
+      setError(
+        message?.trim() ||
+          "Email link is invalid or has expired. Request a new confirmation email."
+      );
+      return;
+    }
+    if (verified === "1") {
+      setInfo("Email verified! You can now sign in.");
+    }
+  }, [searchParams]);
+
+  if (isExchangingCode) {
+    return (
+      <div className="flex w-full max-w-sm flex-col items-center gap-3 text-center text-white/80">
+        <Loader2 className="h-6 w-6 animate-spin text-cyan-300" />
+        <p className="text-sm">Confirming your email…</p>
+      </div>
+    );
+  }
 
   async function handleSignIn(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -38,17 +64,34 @@ export function LoginForm() {
     const trimmedEmail = email.trim();
 
     try {
-      const { error: signInError } = await supabase.auth.signInWithPassword({
-        email: trimmedEmail,
-        password,
-      });
+      const { data: signInData, error: signInError } =
+        await supabase.auth.signInWithPassword({
+          email: trimmedEmail,
+          password,
+        });
 
       if (signInError) {
         throw signInError;
       }
 
-      router.push(nextPath);
-      router.refresh();
+      if (!signInData.session) {
+        throw new Error("Sign-in succeeded but no session was returned.");
+      }
+
+      // createBrowserClient persists via document.cookie; confirm before
+      // hard-navigating so middleware can see sb-*-auth-token.
+      const cookieReady = await waitForSupabaseAuthCookie();
+      if (!cookieReady) {
+        console.error(
+          "[login] sb-*-auth-token missing from document.cookie after sign-in"
+        );
+        throw new Error(
+          "Sign-in succeeded but the session cookie was not stored. Check browser cookie settings and try again."
+        );
+      }
+
+      // Full navigation so middleware + cookie jar see the session.
+      window.location.assign(nextPath);
     } catch (err) {
       const message =
         err instanceof Error ? err.message : "Authentication failed.";

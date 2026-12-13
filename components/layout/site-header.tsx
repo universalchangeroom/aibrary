@@ -10,11 +10,14 @@ import { Plus } from "lucide-react";
 import { AuthNav } from "@/components/layout/auth-nav";
 import { Button } from "@/components/ui/button";
 import { useAuth } from "@/hooks/use-auth";
-import { getViewerPropsBalance } from "@/lib/actions/props";
+import { createClient } from "@/lib/supabase/client";
 
 /**
  * Site chrome. Auth + Props balance load on the client so pages like Discover
  * can use Incremental Static Regeneration without cookies() in the layout.
+ *
+ * Props balance is read from `profiles` via the browser client (no server
+ * action / getUser) so header mounts do not spam Supabase Auth.
  */
 export function SiteHeader() {
   const pathname = usePathname();
@@ -34,10 +37,24 @@ export function SiteHeader() {
     }
 
     let cancelled = false;
+    const supabase = createClient();
+
     void (async () => {
       try {
-        const balance = await getViewerPropsBalance();
-        if (!cancelled) setTokenBalance(balance);
+        const { data } = await supabase
+          .from("profiles")
+          .select("token_balance")
+          .eq("id", user.id)
+          .maybeSingle();
+
+        if (cancelled) return;
+
+        const balance =
+          typeof data?.token_balance === "number" &&
+          Number.isFinite(data.token_balance)
+            ? Math.max(0, Math.floor(data.token_balance))
+            : null;
+        setTokenBalance(balance);
       } catch {
         if (!cancelled) setTokenBalance(null);
       }
@@ -164,17 +181,7 @@ export function SiteHeader() {
           ) : null}
         </nav>
 
-        <AuthNav
-          key={
-            typeof tokenBalance === "number"
-              ? `props-${tokenBalance}`
-              : user
-                ? "props-loading"
-                : "props-signed-out"
-          }
-          tokenBalance={tokenBalance}
-          className="ml-auto"
-        />
+        <AuthNav tokenBalance={tokenBalance} className="ml-auto" />
       </div>
 
       {mountainOverlay}

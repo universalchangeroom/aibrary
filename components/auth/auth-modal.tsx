@@ -1,7 +1,6 @@
 "use client";
 
 import { useState, type FormEvent } from "react";
-import { useRouter } from "next/navigation";
 import { Loader2 } from "lucide-react";
 
 import {
@@ -20,6 +19,7 @@ import {
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { waitForSupabaseAuthCookie } from "@/lib/supabase/auth-cookie";
 import { createClient } from "@/lib/supabase/client";
 
 type AuthMode = "signin" | "signup";
@@ -59,7 +59,6 @@ export function AuthModal({
   defaultMode = "signin",
   onSuccess,
 }: AuthModalProps) {
-  const router = useRouter();
   const [view, setView] = useState<AuthView>(defaultMode);
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
@@ -82,13 +81,24 @@ export function AuthModal({
     setView(defaultMode);
   }
 
-  function finishSuccessfully() {
+  async function finishSuccessfully() {
+    if (redirectTo) {
+      const cookieReady = await waitForSupabaseAuthCookie();
+      if (!cookieReady) {
+        setError(
+          "Sign-in succeeded but the session cookie was not stored. Check browser cookie settings and try again."
+        );
+        setIsSubmitting(false);
+        return;
+      }
+    }
+
     onOpenChange(false);
     resetForm();
     onSuccess?.();
     if (redirectTo) {
-      router.push(redirectTo);
-      router.refresh();
+      // Full navigation so middleware + cookies see the new session.
+      window.location.assign(redirectTo);
     }
   }
 
@@ -118,13 +128,16 @@ export function AuthModal({
           throw signInError;
         }
 
-        finishSuccessfully();
+        await finishSuccessfully();
         return;
       }
 
       const { data, error: signUpError } = await supabase.auth.signUp({
         email: trimmedEmail,
         password,
+        options: {
+          emailRedirectTo: `${window.location.origin}/login`,
+        },
       });
 
       if (signUpError) {
@@ -132,7 +145,7 @@ export function AuthModal({
       }
 
       if (data.session) {
-        finishSuccessfully();
+        await finishSuccessfully();
         return;
       }
 

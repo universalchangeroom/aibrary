@@ -196,9 +196,11 @@ const FRONTIER_BUCKETS: { title: string; patterns: string[] }[] = [
 
 export default async function FeedPage() {
   const supabase = await createClient();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
+  // getClaims avoids an Auth /user round-trip on every Discover load (rate limits).
+  const { data: claimsData } = await supabase.auth.getClaims();
+  const userId =
+    typeof claimsData?.claims?.sub === "string" ? claimsData.claims.sub : null;
+  const user = userId ? { id: userId } : null;
 
   const { data, error } = await supabase
     .from("threads")
@@ -233,6 +235,15 @@ export default async function FeedPage() {
       ascending: true,
       foreignTable: "max_props_endorsements",
     });
+
+  if (error) {
+    console.error("[feed] Discover query failed:", {
+      message: error.message,
+      code: error.code,
+      details: error.details,
+      hint: error.hint,
+    });
+  }
 
   const rows =
     !error && Array.isArray(data) ? (data as unknown as PublicThreadRow[]) : [];

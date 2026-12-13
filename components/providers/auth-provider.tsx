@@ -21,8 +21,26 @@ export type AuthContextValue = {
 const AuthContext = createContext<AuthContextValue | undefined>(undefined);
 
 /**
+ * Events that should install a non-null session into React state.
+ * INITIAL_SESSION is intentionally omitted here — bootstrap uses getSession(),
+ * and a transient INITIAL_SESSION null (rate-limit / aborted recover) must not
+ * wipe a session we already confirmed.
+ */
+const SESSION_UPDATE_EVENTS = new Set([
+  "SIGNED_IN",
+  "TOKEN_REFRESHED",
+  "USER_UPDATED",
+  "PASSWORD_RECOVERY",
+  "MFA_CHALLENGE_VERIFIED",
+]);
+
+/**
  * Provides the current Supabase auth session to the client tree.
- * Bootstraps with getSession() and keeps state in sync via onAuthStateChange.
+ *
+ * Bootstraps from cookie storage via getSession(), then follows
+ * onAuthStateChange — but only clears the user on an explicit SIGNED_OUT.
+ * Blindly applying every callback (especially INITIAL_SESSION with null)
+ * was causing the header to flash @username then snap back to "Sign In".
  */
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [user, setUser] = useState<User | null>(null);
@@ -33,36 +51,30 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     const supabase = createClient();
     let isMounted = true;
 
-    async function loadSession() {
-      try {
-        const {
-          data: { session: activeSession },
-        } = await supabase.auth.getSession();
-
-        if (!isMounted) return;
-
-        setSession(activeSession);
-        setUser(activeSession?.user ?? null);
-      } catch (error) {
-        console.error("[AuthProvider] Failed to load session:", error);
-        if (!isMounted) return;
-        setSession(null);
-        setUser(null);
-      } finally {
-        if (isMounted) {
-          setIsLoading(false);
-        }
-      }
-    }
-
-    void loadSession();
+    void supabase.auth.getSession().then(({ data: { session: activeSession } }) => {
+      if (!isMounted) return;
+      setSession(activeSession);
+      setUser(activeSession?.user ?? null);
+      setIsLoading(false);
+    });
 
     const {
       data: { subscription },
-    } = supabase.auth.onAuthStateChange((_event, nextSession) => {
-      setSession(nextSession);
-      setUser(nextSession?.user ?? null);
-      setIsLoading(false);
+    } = supabase.auth.onAuthStateChange((event, nextSession) => {
+      if (!isMounted) return;
+
+      if (event === "SIGNED_OUT") {
+        setSession(null);
+        setUser(null);
+        setIsLoading(false);
+        return;
+      }
+
+      if (nextSession && SESSION_UPDATE_EVENTS.has(event)) {
+        setSession(nextSession);
+        setUser(nextSession.user);
+        setIsLoading(false);
+      }
     });
 
     return () => {

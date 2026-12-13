@@ -25,6 +25,28 @@ function validatePasswords(password: string, confirmPassword: string): string | 
   return null;
 }
 
+/** Parse `#access_token=…&refresh_token=…&type=recovery` from the location hash. */
+function readRecoveryHash(): {
+  access_token: string;
+  refresh_token: string;
+  type: string | null;
+} | null {
+  if (typeof window === "undefined") return null;
+  const raw = window.location.hash.replace(/^#/, "");
+  if (!raw) return null;
+
+  const params = new URLSearchParams(raw);
+  const access_token = params.get("access_token");
+  const refresh_token = params.get("refresh_token");
+  if (!access_token || !refresh_token) return null;
+
+  return {
+    access_token,
+    refresh_token,
+    type: params.get("type"),
+  };
+}
+
 export function ResetPasswordForm() {
   const router = useRouter();
   const searchParams = useSearchParams();
@@ -37,15 +59,53 @@ export function ResetPasswordForm() {
   useEffect(() => {
     const supabase = createClient();
     let isMounted = true;
+    let settled = false;
+
+    function markReady() {
+      if (!isMounted || settled) return;
+      settled = true;
+      setStatus("ready");
+      setError(null);
+      // Clear sensitive tokens from the address bar once the session is live.
+      if (typeof window !== "undefined" && window.location.hash) {
+        const url = `${window.location.pathname}${window.location.search}`;
+        window.history.replaceState(null, "", url);
+      }
+    }
+
+    function markInvalidAndLeave() {
+      if (!isMounted || settled) return;
+      settled = true;
+      setStatus("invalid");
+      router.replace("/login");
+    }
+
+    const {
+      data: { subscription },
+    } = supabase.auth.onAuthStateChange((event, session) => {
+      if (!isMounted) return;
+      if (event === "PASSWORD_RECOVERY" || (session && event === "SIGNED_IN")) {
+        markReady();
+      }
+    });
 
     async function establishRecoverySession() {
       const code = searchParams.get("code");
+      const hashTokens = readRecoveryHash();
 
       try {
+        // PKCE: ?code=… from Supabase verify → redirectTo
         if (code) {
           const { error: exchangeError } =
             await supabase.auth.exchangeCodeForSession(code);
           if (exchangeError) throw exchangeError;
+        } else if (hashTokens) {
+          // Implicit: #access_token=…&type=recovery
+          const { error: setErrorResult } = await supabase.auth.setSession({
+            access_token: hashTokens.access_token,
+            refresh_token: hashTokens.refresh_token,
+          });
+          if (setErrorResult) throw setErrorResult;
         }
 
         const {
@@ -55,29 +115,29 @@ export function ResetPasswordForm() {
         if (!isMounted) return;
 
         if (session) {
-          setStatus("ready");
+          markReady();
           return;
         }
 
-        // No recovery/session → do not leave the form visible to casual visitors.
-        setStatus("invalid");
-        router.replace("/login");
+        // Give detectSessionInUrl / auth events a moment before giving up.
+        window.setTimeout(() => {
+          void (async () => {
+            if (!isMounted || settled) return;
+            const {
+              data: { session: lateSession },
+            } = await supabase.auth.getSession();
+            if (lateSession) {
+              markReady();
+              return;
+            }
+            markInvalidAndLeave();
+          })();
+        }, 1200);
       } catch {
         if (!isMounted) return;
-        setStatus("invalid");
-        router.replace("/login");
+        markInvalidAndLeave();
       }
     }
-
-    const {
-      data: { subscription },
-    } = supabase.auth.onAuthStateChange((event, session) => {
-      if (!isMounted) return;
-      if (event === "PASSWORD_RECOVERY" || session) {
-        setStatus("ready");
-        setError(null);
-      }
-    });
 
     void establishRecoverySession();
 

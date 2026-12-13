@@ -2,6 +2,7 @@
 
 import type { ReactNode } from "react";
 
+import { AuthUrlHandler } from "@/components/auth/auth-url-handler";
 import { AuthProvider } from "@/components/providers/auth-provider";
 import { ReaderTabsProvider } from "@/components/reader/reader-tabs-provider";
 import { TooltipProvider } from "@/components/ui/tooltip";
@@ -13,6 +14,7 @@ import { TooltipProvider } from "@/components/ui/tooltip";
 export function AppProviders({ children }: { children: ReactNode }) {
   return (
     <AuthProvider>
+      <AuthUrlHandler />
       <ReaderTabsProvider>
         <TooltipProvider delayDuration={250} skipDelayDuration={150}>
           {children}
